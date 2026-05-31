@@ -223,14 +223,14 @@ export default function HomeScreen({ navigation }) {
               <View style={styles.badgesContainer}>
                 <View style={styles.dayBadge}><Text style={styles.badgeText}>Stage: {featuredPod.stage}</Text></View>
                 <View style={[styles.statusBadge, { backgroundColor: dynamicHealth > 50 ? '#84CC16' : '#F59E0B' }]}>
-                  <Text style={styles.statusText}>{featuredPod.healthPercentage > 50 ? 'Flourishing' : 'Needs Care'}</Text>
+                  <Text style={styles.statusText}>{dynamicHealth >= 85 ? 'Flourishing' : dynamicHealth >= 50 ? 'Needs Attention' : 'Critical'}</Text>
                 </View>
               </View>
               
               <View style={styles.statsContainer}>
                 <View>
                   <Text style={styles.statLabel}>HEALTH</Text>
-                  <Text style={styles.statValue}>{featuredPod.healthPercentage}%</Text>
+                  <Text style={styles.statValue}>{dynamicHealth}%</Text>
                 </View>
                 <View style={{ marginLeft: 20 }}>
                   <Text style={styles.statLabel}>LOCATION</Text>
