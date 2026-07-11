@@ -4,8 +4,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { ref, onValue,update } from 'firebase/database';
+import { ref, onValue, update } from 'firebase/database';
 import { auth, database } from '../firebaseConfig';
+
+// MQTT: import the shared context hook (connected once in App.js via MqttProvider)
+import { useMqtt } from '../context/MqttContext';
 
 const calculatePodHealth = (liveSensors) => {
   let score = 100;
@@ -19,7 +22,16 @@ export default function HomeScreen({ navigation }) {
   // Added 'streak' to the default state
   const [userData, setUserData] = useState({ email: 'Loading...', xp: 0, level: 'Loading...', streak: 0 });
   const [featuredPod, setFeaturedPod] = useState(null);
-  const [sensors, setSensors] = useState({ ph: 0, temp: 0 });
+
+  // MQTT: pull live sensor readings & connection status from shared context
+  // sensorData replaces the old Firebase sensors listener
+  const { sensorData, deviceStatus, mqttStatus } = useMqtt();
+
+  // Alias for readability in JSX (mirrors the old `sensors` shape)
+  const sensors = {
+    ph:   sensorData.ph   ?? 0,
+    temp: sensorData.temp ?? 0,
+  };
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
@@ -110,35 +122,36 @@ export default function HomeScreen({ navigation }) {
           }
         });
 
-        // 3. Fetch live sensors & log for AI
-        const sensorsRef = ref(database, `users/${uid}/sensors`);
-        onValue(sensorsRef, (snapshot) => {
-          if (snapshot.exists()) {
-            const liveData = snapshot.val();
-            setSensors(liveData);
-
-            // --- AI GROUNDWORK: Save historical snapshots ---
-            // Only save a log if we have valid data to prevent junk logs
-            if (liveData.temp > 0 && liveData.ph > 0) {
-              const historyRef = ref(database, `users/${uid}/history/${Date.now()}`);
-              
-              // We use update() instead of set() so we don't overwrite other logs
-              update(ref(database), {
-                [`users/${uid}/history/${Date.now()}`]: {
-                  temp: liveData.temp,
-                  ph: liveData.ph,
-                  timestamp: Date.now()
-                }
-              });
-            }
-          }
-          
-        });
+        // 3. Sensor data now comes from MQTT (see useMqtt() above).
+        //    We still log historical snapshots to Firebase for AI training,
+        //    but we do that in a separate useEffect that watches sensorData.
       }
     });
 
     return () => unsubscribeAuth();
   }, []);
+
+  // --- AI GROUNDWORK: Log MQTT sensor data to Firebase history ---
+  // Runs whenever new sensor data arrives over MQTT so we preserve
+  // the historical log for future AI/analytics without polling Firebase.
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) return;
+    const uid = user.uid;
+
+    const { temp, ph } = sensorData;
+    if (temp > 0 && ph > 0) {
+      update(ref(database), {
+        [`users/${uid}/history/${Date.now()}`]: {
+          temp,
+          ph,
+          timestamp: Date.now(),
+        },
+      });
+    }
+  // We intentionally only run this when sensorData changes
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sensorData]);
 
   const handleLogout = () => {
     signOut(auth).then(() => {
@@ -180,8 +193,17 @@ export default function HomeScreen({ navigation }) {
             <Text style={styles.name}>
               {displayName.charAt(0).toUpperCase() + displayName.slice(1)}
             </Text>
+            {/* MQTT status pill – shows live connection state */}
+            <MqttStatusPill mqttStatus={mqttStatus} deviceStatus={deviceStatus} />
           </View>
           <View style={styles.headerIcons}>
+            {/* Device control shortcut button */}
+            <TouchableOpacity
+              style={styles.iconButton}
+              onPress={() => navigation.navigate('DeviceControl')}
+            >
+              <Ionicons name="hardware-chip-outline" size={22} color="#000" />
+            </TouchableOpacity>
             <TouchableOpacity style={styles.iconButton} onPress={handleLogout}>
               <Ionicons name="log-out-outline" size={24} color="#000" />
             </TouchableOpacity>
@@ -260,15 +282,15 @@ export default function HomeScreen({ navigation }) {
           <View style={styles.healthCard}>
             <Ionicons name="water-outline" size={24} color="#333" />
             <Text style={styles.healthLabel}>PH LEVEL</Text>
-            <Text style={styles.healthValue}>{sensors.ph > 0 ? sensors.ph : '--'}</Text>
+            <Text style={styles.healthValue}>{sensorData.ph != null ? sensorData.ph : '--'}</Text>
           </View>
           <View style={styles.healthCard}>
             <Ionicons name="thermometer-outline" size={24} color="#333" />
             <Text style={styles.healthLabel}>TEMP</Text>
-            <Text style={styles.healthValue}>{sensors.temp > 0 ? `${sensors.temp}°C` : '--'}</Text>
+            <Text style={styles.healthValue}>{sensorData.temp != null ? `${sensorData.temp}°C` : '--'}</Text>
           </View>
           <View style={styles.healthCard}>
-            <Ionicons name="waves" size={24} color="#333" />
+            <Ionicons name="water" size={24} color="#333" />
             <Text style={styles.healthLabel}>WATER</Text>
             <Text style={[styles.healthValue, {color: '#84CC16'}]}>Full</Text>
           </View>
@@ -276,6 +298,29 @@ export default function HomeScreen({ navigation }) {
 
       </ScrollView>
     </SafeAreaView>
+  );
+}
+
+// ─── MQTT Status Pill (inline component) ───────────────────────────────────
+function MqttStatusPill({ mqttStatus, deviceStatus }) {
+  let label, bgColor, textColor;
+
+  if (mqttStatus === 'connected' && deviceStatus === 'online') {
+    label = '● Device Online';      bgColor = '#F0FDF4';  textColor = '#16A34A';
+  } else if (mqttStatus === 'connected' && deviceStatus === 'unknown') {
+    label = '◎ Broker Connected';   bgColor = '#EFF6FF';  textColor = '#2563EB';
+  } else if (mqttStatus === 'connecting') {
+    label = '⏳ Connecting…';       bgColor = '#FFFBEB';  textColor = '#D97706';
+  } else if (deviceStatus === 'offline') {
+    label = '● Device Offline';     bgColor = '#FEF2F2';  textColor = '#DC2626';
+  } else {
+    label = '○ MQTT Disconnected';  bgColor = '#F2F2F7';  textColor = '#8E8E93';
+  }
+
+  return (
+    <View style={{ backgroundColor: bgColor, borderRadius: 10, paddingHorizontal: 8, paddingVertical: 3, alignSelf: 'flex-start', marginTop: 4 }}>
+      <Text style={{ fontSize: 10, fontWeight: '700', color: textColor }}>{label}</Text>
+    </View>
   );
 }
 

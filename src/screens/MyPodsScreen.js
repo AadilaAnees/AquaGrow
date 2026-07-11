@@ -7,20 +7,32 @@ import {
   Image, 
   TouchableOpacity, 
   ActivityIndicator,
-  ActionSheetIOS, // <-- NEW: For the iOS popup menu
-  Alert          // <-- NEW: For confirmation dialogs
+  ActionSheetIOS, // <-- For the iOS popup menu
+  Alert          // <-- For confirmation dialogs
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 
 // Import Firebase tools
-import { ref, onValue, remove, get, update } from 'firebase/database'; // <-- NEW: Imported 'remove'
+import { ref, onValue, remove, get, update } from 'firebase/database';
 import { auth, database } from '../firebaseConfig';
+
+// MQTT: live sensor data and device presence come from the shared MQTT context
+import { useMqtt } from '../context/MqttContext';
 
 export default function MyPodsScreen({ navigation }) {
   const [pods, setPods] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [ecosystem, setEcosystem] = useState({ ph: 0, temp: 0 });
+
+  // MQTT: ecosystem readings now come from the shared MQTT hook,
+  // replacing the old Firebase onValue(sensorsRef) listener
+  const { sensorData, deviceStatus, mqttStatus } = useMqtt();
+
+  // Derive ecosystem values from MQTT (nullish-coalesce to 0 for display logic)
+  const ecosystem = {
+    ph:   sensorData.ph   ?? 0,
+    temp: sensorData.temp ?? 0,
+  };
 
   useEffect(() => {
     const user = auth.currentUser;
@@ -62,17 +74,10 @@ export default function MyPodsScreen({ navigation }) {
       setLoading(false);
     });
 
-    const sensorsRef = ref(database, `users/${uid}/sensors`);
-    const unsubscribeSensors = onValue(sensorsRef, (snapshot) => {
-      if (snapshot.exists()) {
-        const data = snapshot.val();
-        setEcosystem({ ph: data.ph || 0, temp: data.temp || 0 });
-      }
-    });
+    // MQTT handles ecosystem sensor data – no Firebase sensor listener needed here
 
     return () => {
       unsubscribePods();
-      unsubscribeSensors();
     };
   }, []);
 
@@ -220,6 +225,51 @@ export default function MyPodsScreen({ navigation }) {
         )}
 
         <Text style={styles.sectionTitle}>Ecosystem Health</Text>
+
+        {/* MQTT device status badge */}
+        <View style={styles.deviceStatusRow}>
+          <View style={[
+            styles.deviceStatusBadge,
+            {
+              backgroundColor:
+                deviceStatus === 'online'  ? '#F0FDF4' :
+                deviceStatus === 'offline' ? '#FEF2F2' : '#F2F2F7',
+              borderColor:
+                deviceStatus === 'online'  ? '#22C55E' :
+                deviceStatus === 'offline' ? '#EF4444' : '#E5E5EA',
+            }
+          ]}>
+            <Ionicons
+              name="hardware-chip-outline"
+              size={13}
+              color={
+                deviceStatus === 'online'  ? '#16A34A' :
+                deviceStatus === 'offline' ? '#DC2626' : '#8E8E93'
+              }
+            />
+            <Text style={[
+              styles.deviceStatusText,
+              {
+                color:
+                  deviceStatus === 'online'  ? '#16A34A' :
+                  deviceStatus === 'offline' ? '#DC2626' : '#8E8E93',
+              }
+            ]}>
+              {deviceStatus === 'online'  ? 'ESP32 Online' :
+               deviceStatus === 'offline' ? 'ESP32 Offline' :
+               mqttStatus === 'connecting' ? 'Connecting…' : 'MQTT Off'}
+            </Text>
+          </View>
+          {/* Tap to open full device control screen */}
+          <TouchableOpacity
+            style={styles.controlButton}
+            onPress={() => navigation.navigate('DeviceControl')}
+          >
+            <Ionicons name="settings-outline" size={14} color="#1C1C1E" />
+            <Text style={styles.controlButtonText}>Control Device</Text>
+          </TouchableOpacity>
+        </View>
+
         <View style={styles.healthRow}>
           <View style={styles.healthCard}>
             <View style={styles.healthIconRow}>
@@ -286,4 +336,10 @@ const styles = StyleSheet.create({
   healthValue: { fontSize: 20, fontWeight: '800', color: '#1C1C1E', marginBottom: 4 },
   healthLabel: { fontSize: 10, fontWeight: '700', color: '#8E8E93' },
   fab: { position: 'absolute', bottom: 20, right: 20, width: 60, height: 60, backgroundColor: '#1C1C1E', borderRadius: 30, justifyContent: 'center', alignItems: 'center', elevation: 5, shadowColor: '#000', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.3, shadowRadius: 5 },
+  // MQTT device status styles
+  deviceStatusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  deviceStatusBadge: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: 12, borderWidth: 1 },
+  deviceStatusText: { fontSize: 12, fontWeight: '700' },
+  controlButton: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#F2F2F7', paddingHorizontal: 12, paddingVertical: 7, borderRadius: 12 },
+  controlButtonText: { fontSize: 12, fontWeight: '700', color: '#1C1C1E' },
 });

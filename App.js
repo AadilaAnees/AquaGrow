@@ -10,10 +10,14 @@ import HomeScreen from './src/screens/HomeScreen';
 import MyPodsScreen from './src/screens/MyPodsScreen';
 import AnalyticsScreen from './src/screens/AnalyticsScreen';
 import CommunityScreen from './src/screens/CommunityScreen';
-import WelcomeScreen from './src/screens/WelcomeScreen'; // <-- New import
+import WelcomeScreen from './src/screens/WelcomeScreen';
+import DeviceControlScreen from './src/screens/DeviceControlScreen'; // <-- MQTT controls
+
+// MQTT: wrap the whole app so all screens share one MQTT connection
+import { MqttProvider } from './src/context/MqttContext';
 
 const Tab = createBottomTabNavigator();
-const Stack = createNativeStackNavigator(); // <-- Create the stack
+const Stack = createNativeStackNavigator();
 
 // 1. Extract your Tab Navigator into its own component
 function MainTabNavigator() {
@@ -47,18 +51,25 @@ function MainTabNavigator() {
   );
 }
 
-// 2. Wrap everything in the Stack Navigator
+// 2. Wrap everything in MqttProvider so all screens share one MQTT connection,
+//    then inside the Stack Navigator for navigation.
 export default function App() {
   return (
-    <NavigationContainer>
-      <Stack.Navigator 
-        initialRouteName="Welcome" // Starts the app on the Welcome Screen
-        screenOptions={{ headerShown: false }} // Hides the default top headers
-      >
-        <Stack.Screen name="Welcome" component={WelcomeScreen} />
-        <Stack.Screen name="MainTabs" component={MainTabNavigator} />
-        <Stack.Screen name="AddPod" component={AddPodScreen} />
-      </Stack.Navigator>
-    </NavigationContainer>
+    // MqttProvider sits outside NavigationContainer so the MQTT connection is
+    // established immediately on app start, before any screen renders.
+    <MqttProvider>
+      <NavigationContainer>
+        <Stack.Navigator 
+          initialRouteName="Welcome"
+          screenOptions={{ headerShown: false }}
+        >
+          <Stack.Screen name="Welcome" component={WelcomeScreen} />
+          <Stack.Screen name="MainTabs" component={MainTabNavigator} />
+          <Stack.Screen name="AddPod" component={AddPodScreen} />
+          {/* MQTT device control screen – accessible from Home and Pods screens */}
+          <Stack.Screen name="DeviceControl" component={DeviceControlScreen} />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </MqttProvider>
   );
-}
+}
