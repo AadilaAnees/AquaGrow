@@ -22,6 +22,9 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import mqtt from 'mqtt';
+import * as Notifications from 'expo-notifications';
+import { ref as dbRef, query, orderByChild, limitToLast, get } from 'firebase/database';
+import { auth, database } from '../firebaseConfig';
 import { MQTT_CONFIG, buildTopics } from '../mqttConfig';
 
 // ─────────────────────────────────────────────
@@ -44,6 +47,34 @@ const DEFAULT_CONTROL_STATE = {
   growlight1On:  false,  // Grow Light 1 relay
   growlight2On:  false,  // Grow Light 2 relay
 };
+
+// ─────────────────────────────────────────────
+// Fallback thresholds (Sweet Basil defaults)
+// used when no pod is found in Firebase.
+// ─────────────────────────────────────────────
+const FALLBACK_THRESHOLDS = {
+  phMin:         5.5,
+  phMax:         6.5,
+  tdsMin:        800,
+  tdsMax:        1200,
+  tempMin:       18,
+  tempMax:       25,
+  waterLevelMin: 20,
+};
+
+// ─────────────────────────────────────────────
+// Helper: fire a local push notification
+// ─────────────────────────────────────────────
+async function sendAlert(title, body) {
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: { title, body, sound: 'default', channelId: 'aquagrow-alerts' },
+      trigger: null, // deliver immediately
+    });
+  } catch (e) {
+    console.warn('[Notifications] Failed to schedule:', e.message);
+  }
+}
 
 // ─────────────────────────────────────────────
 // Hook
@@ -69,6 +100,68 @@ export default function useMqttConnection() {
 
   // Build topic strings once using the configured deviceId
   const topics = buildTopics(MQTT_CONFIG.deviceId);
+
+  // ─────────────────────────────────────────────
+  // Threshold ref – updated once from Firebase,
+  // read inside the MQTT message handler without
+  // triggering re-renders.
+  // ─────────────────────────────────────────────
+  const thresholdsRef = useRef(FALLBACK_THRESHOLDS);
+
+  // ─────────────────────────────────────────────
+  // Notification-sent flags – one flag per sensor.
+  // Using a ref (not state) so toggling them never
+  // causes a re-render / hook re-run.
+  //   false = "normal, haven't notified"
+  //   true  = "already notified, sensor is out of bounds"
+  // ─────────────────────────────────────────────
+  const notifiedRef = useRef({
+    ph:         false,
+    tds:        false,
+    waterLevel: false,
+  });
+
+  // ─────────────────────────────────────────────
+  // Load thresholds from Firebase (most-recently
+  // planted pod wins). Falls back to FALLBACK_THRESHOLDS.
+  // ─────────────────────────────────────────────
+  useEffect(() => {
+    const user = auth.currentUser;
+    if (!user) {
+      console.log('[Thresholds] No authenticated user – using fallback thresholds.');
+      return;
+    }
+
+    const podsRef = query(
+      dbRef(database, `users/${user.uid}/pods`),
+      orderByChild('plantedAt'),
+      limitToLast(1),
+    );
+
+    get(podsRef)
+      .then((snapshot) => {
+        if (!snapshot.exists()) {
+          console.log('[Thresholds] No pods found – using fallback thresholds.');
+          return;
+        }
+        // snapshot is { podKey: podData } for the single most-recent pod
+        const pods = snapshot.val();
+        const latestPod = Object.values(pods)[0];
+
+        if (latestPod?.thresholds) {
+          thresholdsRef.current = latestPod.thresholds;
+          console.log('[Thresholds] Loaded from Firebase:', latestPod.thresholds);
+        } else {
+          console.log('[Thresholds] Pod has no thresholds field – using fallback.');
+        }
+      })
+      .catch((err) => {
+        console.warn('[Thresholds] Firebase read error:', err.message);
+      });
+  // We intentionally run this once on mount. If the user re-opens the app
+  // after adding a pod, the hook remounts and picks up the new thresholds.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ─────────────────────────────────────────────
   // Connect on mount, disconnect on unmount
@@ -143,6 +236,73 @@ export default function useMqttConnection() {
       }
     };
 
+    // ─────────────────────────────────────────────
+    // checkThresholds – compare a fresh sensor
+    // reading against the active pod's thresholds
+    // and fire a rate-limited local notification.
+    // ─────────────────────────────────────────────
+    const checkThresholds = (parsed) => {
+      const t   = thresholdsRef.current;
+      const n   = notifiedRef.current;
+
+      // ── pH ──
+      if (parsed.ph !== undefined && parsed.ph !== null) {
+        const ph = parseFloat(parsed.ph);
+        if (!isNaN(ph)) {
+          if (ph < t.phMin || ph > t.phMax) {
+            if (!n.ph) {
+              n.ph = true;
+              const dir = ph < t.phMin ? `too low (${ph})` : `too high (${ph})`;
+              sendAlert(
+                '⚠️ pH Alert',
+                `Your pod's pH is ${dir}. Ideal range: ${t.phMin} – ${t.phMax}.`
+              );
+            }
+          } else {
+            // Back in range — reset flag so we notify again if it goes OOB later
+            n.ph = false;
+          }
+        }
+      }
+
+      // ── TDS ──
+      if (parsed.tds !== undefined && parsed.tds !== null) {
+        const tds = parseFloat(parsed.tds);
+        if (!isNaN(tds)) {
+          if (tds < t.tdsMin || tds > t.tdsMax) {
+            if (!n.tds) {
+              n.tds = true;
+              const dir = tds < t.tdsMin ? `too low (${tds} ppm)` : `too high (${tds} ppm)`;
+              sendAlert(
+                '⚠️ TDS Alert',
+                `Nutrient concentration is ${dir}. Ideal range: ${t.tdsMin} – ${t.tdsMax} ppm.`
+              );
+            }
+          } else {
+            n.tds = false;
+          }
+        }
+      }
+
+      // ── Water Level ──
+      if (parsed.waterLevel !== undefined && parsed.waterLevel !== null) {
+        const wl = parseFloat(parsed.waterLevel);
+        if (!isNaN(wl)) {
+          if (wl < t.waterLevelMin) {
+            if (!n.waterLevel) {
+              n.waterLevel = true;
+              sendAlert(
+                '💧 Low Water Alert',
+                `Water level is at ${wl}% – below the minimum of ${t.waterLevelMin}%. Please refill.`
+              );
+            }
+          } else {
+            n.waterLevel = false;
+          }
+        }
+      }
+    };
+
     // ── Event: Message received ──
     client.on('message', (topic, messageBuffer) => {
       const raw = messageBuffer.toString();
@@ -155,6 +315,9 @@ export default function useMqttConnection() {
         if (parsed) {
           setSensorData((prev) => ({ ...prev, ...parsed }));
           console.log('[MQTT] Sensor data updated:', parsed);
+
+          // Check sensor values against the active pod's thresholds
+          checkThresholds(parsed);
         } else {
           console.warn('[MQTT] Could not parse sensor payload:', raw);
         }

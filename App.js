@@ -1,8 +1,11 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { Platform } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
 import AddPodScreen from './src/screens/AddPodScreen';
 
 // Import all screens
@@ -18,6 +21,53 @@ import { MqttProvider } from './src/context/MqttContext';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
+
+// ─────────────────────────────────────────────
+// Configure how notifications are presented
+// when the app is in the FOREGROUND.
+// ─────────────────────────────────────────────
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge:  false,
+  }),
+});
+
+// ─────────────────────────────────────────────
+// Request permission from the OS (Android / iOS)
+// ─────────────────────────────────────────────
+async function requestNotificationPermission() {
+  if (!Device.isDevice) {
+    // Simulators / emulators do not support local push notifications.
+    console.log('[Notifications] Running on simulator – skipping permission request.');
+    return;
+  }
+
+  if (Platform.OS === 'android') {
+    // On Android 13+ (API 33) explicit runtime permission is required.
+    await Notifications.setNotificationChannelAsync('aquagrow-alerts', {
+      name:       'AquaGrow Sensor Alerts',
+      importance: Notifications.AndroidImportance.HIGH,
+      sound:      'default',
+      vibrationPattern: [0, 250, 250, 250],
+    });
+  }
+
+  const { status: existingStatus } = await Notifications.getPermissionsAsync();
+  let finalStatus = existingStatus;
+
+  if (existingStatus !== 'granted') {
+    const { status } = await Notifications.requestPermissionsAsync();
+    finalStatus = status;
+  }
+
+  if (finalStatus !== 'granted') {
+    console.warn('[Notifications] Permission not granted – alerts will be suppressed.');
+  } else {
+    console.log('[Notifications] Permission granted.');
+  }
+}
 
 // 1. Extract your Tab Navigator into its own component
 function MainTabNavigator() {
@@ -54,6 +104,11 @@ function MainTabNavigator() {
 // 2. Wrap everything in MqttProvider so all screens share one MQTT connection,
 //    then inside the Stack Navigator for navigation.
 export default function App() {
+  // Request notification permission once on app startup
+  useEffect(() => {
+    requestNotificationPermission();
+  }, []);
+
   return (
     // MqttProvider sits outside NavigationContainer so the MQTT connection is
     // established immediately on app start, before any screen renders.
@@ -72,4 +127,4 @@ export default function App() {
       </NavigationContainer>
     </MqttProvider>
   );
-}
+}
