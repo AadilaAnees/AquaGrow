@@ -16,30 +16,29 @@
 
 export const MQTT_CONFIG = {
   /**
-   * ⚠️ ENV → EXPO_PUBLIC_MQTT_BROKER_URL
    * Full wss:// URL for HiveMQ Cloud WebSocket endpoint.
-   * Format: wss://<your-cluster>.s1.eu.hivemq.cloud:8884/mqtt
-   * Found in: HiveMQ Cloud → Manage Cluster → Connection Settings
+   * Set via EXPO_PUBLIC_MQTT_BROKER_URL in your .env file.
    */
-  brokerUrl: 'wss://824c20b718d74f9ca559695bb0516e00.s1.eu.hivemq.cloud:8884/mqtt',
+  brokerUrl: process.env.EXPO_PUBLIC_MQTT_BROKER_URL,
 
   /**
-   * ⚠️ ENV → EXPO_PUBLIC_MQTT_USERNAME
-   * The username you created in HiveMQ Cloud → Access Management
+   * The username you created in HiveMQ Cloud → Access Management.
+   * Set via EXPO_PUBLIC_MQTT_USERNAME in your .env file.
    */
-  username: 'charithAqua',
+  username: process.env.EXPO_PUBLIC_MQTT_USERNAME,
 
   /**
-   * ⚠️ ENV → EXPO_PUBLIC_MQTT_PASSWORD
-   * The password for the above username
+   * The password for the above username.
+   * Set via EXPO_PUBLIC_MQTT_PASSWORD in your .env file.
    */
-  password: 'charithAqua123',
+  password: process.env.EXPO_PUBLIC_MQTT_PASSWORD,
 
   /**
    * Device ID – must match DEVICE_ID in AquaGrow_ESP32.ino
    * All MQTT topics use: aquagrow/{deviceId}/...
+   * Set via EXPO_PUBLIC_MQTT_DEVICE_ID in your .env file.
    */
-  deviceId: 'aquagrow-01',
+  deviceId: process.env.EXPO_PUBLIC_MQTT_DEVICE_ID ?? 'aquagrow-01',
 
   /**
    * MQTT client options passed to mqtt.connect()
